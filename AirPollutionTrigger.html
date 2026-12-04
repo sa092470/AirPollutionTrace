@@ -1,0 +1,970 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>空氣異味 10 秒即時溯源系統（CWA 雙測站資料集融合推算版）</title>
+  <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.2/dist/css/bootstrap.min.css" rel="stylesheet">
+  <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css" />
+  <style>
+    body, html { height: 100%; margin: 0; overflow: hidden; background-color: #f8f9fa; }
+    #app-container { display: flex; height: 100vh; }
+    #map { flex: 1; height: 100%; cursor: crosshair; background-color: #e5e3df; }
+    #sidebar {
+      width: 430px;
+      background: #ffffff;
+      border-left: 1px solid #dee2e6;
+      display: flex;
+      flex-direction: column;
+      z-index: 1000;
+      box-shadow: -2px 0 10px rgba(0,0,0,0.08);
+    }
+    .sidebar-scroll { flex: 1; overflow-y: auto; }
+    .point-item { font-size: 0.84rem; transition: background 0.15s; }
+    .point-item:hover { background-color: #f1f5f9; }
+    .wind-compass {
+      display: inline-block;
+      width: 24px; height: 24px;
+      line-height: 24px;
+      text-align: center;
+      border-radius: 50%;
+      background: #0d6efd;
+      color: #fff;
+      font-weight: bold;
+      transition: transform 0.2s;
+    }
+
+    @keyframes pulseSource {
+      0% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(126, 34, 206, 0.85); }
+      70% { transform: scale(1.12); box-shadow: 0 0 0 18px rgba(126, 34, 206, 0); }
+      100% { transform: scale(0.95); box-shadow: 0 0 0 0 rgba(126, 34, 206, 0); }
+    }
+    .source-target-marker {
+      width: 28px; height: 28px;
+      background: #7e22ce;
+      border: 3px solid #ffffff;
+      border-radius: 50%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      color: #fff;
+      font-size: 14px;
+      font-weight: bold;
+      animation: pulseSource 2s infinite;
+    }
+    .source-label-tooltip {
+      background: rgba(88, 28, 135, 0.94);
+      border: 1px solid #e9d5ff;
+      color: #ffffff;
+      font-weight: 600;
+      font-size: 12px;
+      padding: 4px 8px;
+      border-radius: 4px;
+      box-shadow: 0 2px 6px rgba(0,0,0,0.25);
+    }
+    .source-label-tooltip::before { border-top-color: rgba(88, 28, 135, 0.94); }
+    .wind-path-tooltip {
+      background: rgba(15, 23, 42, 0.88);
+      border: 1px solid #38bdf8;
+      color: #e0f2fe;
+      font-size: 11px;
+      padding: 2px 6px;
+      border-radius: 4px;
+    }
+    .station-tooltip {
+      background: rgba(3, 105, 161, 0.92);
+      border: 1px solid #bae6fd;
+      color: #ffffff;
+      font-size: 11px;
+      padding: 2px 6px;
+      border-radius: 4px;
+    }
+    @keyframes windFlowPulse {
+      0%, 100% { opacity: 0.45; transform: translateX(-2px); }
+      50% { opacity: 1; transform: translateX(3px); }
+    }
+    .wind-arrow-glyph {
+      animation: windFlowPulse var(--flow-duration, 1.4s) ease-in-out infinite;
+      filter: drop-shadow(0 0 2px rgba(255,255,255,0.85));
+    }
+    .log-box {
+      max-height: 105px;
+      overflow-y: auto;
+      font-family: monospace;
+      font-size: 0.73rem;
+      background: #0f172a;
+      color: #cbd5e1;
+      border-radius: 6px;
+      padding: 8px;
+    }
+  </style>
+</head>
+<body>
+
+<div id="app-container">
+  <div id="map"></div>
+
+  <div id="sidebar">
+    <div class="p-3 bg-dark text-white">
+      <div class="d-flex justify-content-between align-items-center">
+        <h5 class="mb-0">空氣異味 10 秒即時溯源系統</h5>
+        <span id="liveBadge" class="badge bg-success">CWA 雙測站連線中</span>
+      </div>
+      <small class="text-white-50">融合 O-A0001-001 與 O-A0003-001 實體測站向量推算</small>
+    </div>
+
+    <div class="sidebar-scroll">
+      <div class="p-3 border-bottom">
+        <!-- 每 10 秒自動推算控制卡 -->
+        <div class="card border-primary-subtle bg-primary-subtle bg-opacity-10 mb-3">
+          <div class="card-body p-2 px-3">
+            <div class="d-flex justify-content-between align-items-center mb-1">
+              <div class="form-check form-switch mb-0">
+                <input class="form-check-input" type="checkbox" id="autoSyncSwitch" checked>
+                <label class="form-check-label fw-bold small text-primary" for="autoSyncSwitch">
+                  每 10 秒自動抓取 CWA 並重算來源
+                </label>
+              </div>
+              <button id="btnForceRecalc" class="btn btn-outline-primary btn-sm py-0 px-2" style="font-size: 0.74rem;">
+                立即同步重算
+              </button>
+            </div>
+            <div class="progress mb-1" style="height: 6px;">
+              <div id="countdownBar" class="progress-bar progress-bar-striped progress-bar-animated bg-primary" style="width: 100%;"></div>
+            </div>
+            <div class="d-flex justify-content-between text-muted" style="font-size: 0.74rem;">
+              <span id="countdownText">距離下次自動更新：10 秒</span>
+              <span id="lastCalcTime">尚未執行</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- CWA 雙資料集狀態與參考測站列表 -->
+        <div class="card bg-light border-secondary-subtle mb-3">
+          <div class="card-body p-2 px-3">
+            <div class="d-flex justify-content-between align-items-center mb-1">
+              <span class="fw-bold small text-dark">CWA 雙資料集融合風場</span>
+              <span class="badge bg-info text-dark" style="font-size: 0.68rem;">O-A0001 + O-A0003</span>
+            </div>
+
+            <div class="input-group input-group-sm mb-2">
+              <span class="input-group-text">授權碼</span>
+              <input type="text" id="cwaApiKeyInput" class="form-control" value="CWA-500BAC97-7B6F-4174-9A66-185C0F8FF5F8">
+            </div>
+
+            <div id="windStatusText" class="text-muted mb-2" style="font-size: 0.75rem;">
+              正在連線中央氣象署抓取自動站與局屬站實測資料...
+            </div>
+
+            <!-- 參與融合計算的最近測站明細 -->
+            <div id="mergedStationsBox" class="bg-white border rounded p-2 mb-2 small" style="font-size: 0.74rem;">
+              <div class="text-muted">等待取得周邊氣象站觀測數據...</div>
+            </div>
+
+            <!-- 合成風向與風速顯示（支援微調覆蓋） -->
+            <div class="mb-2">
+              <div class="d-flex justify-content-between align-items-center small">
+                <span>融合風向（吹來方向）：<strong id="windDirLabel" class="text-primary">67.5° (東北東風)</strong></span>
+                <span id="windArrow" class="wind-compass" title="風吹去的方向">↓</span>
+              </div>
+              <input type="range" class="form-range" id="windDirRange" min="0" max="359.5" step="0.5" value="67.5">
+            </div>
+
+            <div>
+              <div class="d-flex justify-content-between small">
+                <span>融合風速：</span>
+                <strong id="windSpeedLabel" class="text-primary">4.0 m/s (3級 微風)</strong>
+              </div>
+              <input type="range" class="form-range" id="windSpeedRange" min="0.5" max="18" step="0.5" value="4.0">
+            </div>
+          </div>
+        </div>
+
+        <!-- 底圖來源切換 -->
+        <div class="mb-2">
+          <label for="basemapSelect" class="form-label fw-bold mb-1 small">地圖底圖來源</label>
+          <select id="basemapSelect" class="form-select form-select-sm">
+            <option value="twNlsc" selected>台灣國土測繪中心 (中文街道圖)</option>
+            <option value="esriSatellite">Esri 衛星影像圖 (檢視工廠/地形)</option>
+            <option value="esriStreet">Esri 世界街道圖</option>
+          </select>
+        </div>
+
+        <!-- 遮罩透明度與半徑 -->
+        <div class="row g-2 mb-2">
+          <div class="col-6">
+            <div class="d-flex justify-content-between small">
+              <label for="opacityRange" class="fw-bold">遮罩透明度</label>
+              <span id="opacityValue" class="badge bg-primary">30%</span>
+            </div>
+            <input type="range" class="form-range" id="opacityRange" min="5" max="90" value="30">
+          </div>
+          <div class="col-6">
+            <div class="d-flex justify-content-between small">
+              <label for="bufferRange" class="fw-bold">基礎半徑</label>
+              <span id="bufferValue" class="badge bg-secondary">250m</span>
+            </div>
+            <input type="range" class="form-range" id="bufferRange" min="100" max="1000" step="50" value="250">
+          </div>
+        </div>
+
+        <div class="d-flex justify-content-between mb-3 small">
+          <div class="form-check form-switch">
+            <input class="form-check-input" type="checkbox" id="toggleWindArrows" checked>
+            <label class="form-check-label fw-bold" for="toggleWindArrows">佈滿風向箭頭</label>
+          </div>
+          <div class="form-check form-switch">
+            <input class="form-check-input" type="checkbox" id="toggleStations" checked>
+            <label class="form-check-label fw-bold" for="toggleStations">顯示周邊氣象站</label>
+          </div>
+        </div>
+
+        <!-- 即時空間推算結果摘要 -->
+        <div class="alert alert-light border mb-2 py-2 px-3 small">
+          <div class="d-flex justify-content-between align-items-center mb-1">
+            <span class="fw-bold text-dark">最新推算結果摘要</span>
+            <span id="confidenceBadge" class="badge bg-secondary">信心度：--</span>
+          </div>
+          <div>有效異味回報點：<strong id="pointCount" class="text-danger">0</strong> 點</div>
+          <div>推估汙染來源座標：<strong id="sourceCoordText" class="text-primary">尚未推算</strong></div>
+          <div>較前次推估偏移：<strong id="sourceShiftText" class="text-dark">--</strong></div>
+          <div>下風處總影響面積：<strong id="areaSize" class="text-dark">0</strong> 公頃</div>
+        </div>
+
+        <!-- 10秒推算歷史日誌 -->
+        <div class="mb-2">
+          <div class="fw-bold small text-muted mb-1">10 秒週期推算日誌</div>
+          <div id="calcLogBox" class="log-box">系統初始化中，準備抓取 CWA 雙資料集...</div>
+        </div>
+
+        <div class="d-grid gap-2 d-flex">
+          <button id="btnUndo" class="btn btn-outline-secondary btn-sm flex-fill" disabled>復原上一點</button>
+          <button id="btnClear" class="btn btn-outline-danger btn-sm flex-fill" disabled>清除全部點位</button>
+        </div>
+      </div>
+
+      <!-- 點位清單 -->
+      <div class="px-3 py-2 bg-light border-bottom fw-bold small text-muted">
+        已回報異味點位清單（愈新回報權重愈高）
+      </div>
+      <div class="point-list p-2" id="pointList">
+        <div class="text-center text-muted small my-4">尚未標訂任何點位，請直接點擊左側地圖</div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@turf/turf@6/turf.min.js"></script>
+
+<script>
+  // 1. 初始化底圖，預設聚焦桃園區風禾公園 / 文中路
+  const tileLayers = {
+    twNlsc: L.tileLayer('https://wmts.nlsc.gov.tw/wmts/EMAP/default/GoogleMapsCompatible/{z}/{y}/{x}', {
+      maxZoom: 19,
+      attribution: '&copy; 內政部國土測繪中心 (NLSC)'
+    }),
+    esriSatellite: L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+      maxZoom: 19,
+      attribution: '&copy; Esri'
+    }),
+    esriStreet: L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}', {
+      maxZoom: 19,
+      attribution: '&copy; Esri &mdash; OpenStreetMap contributors'
+    })
+  };
+
+  let currentBaseLayer = tileLayers.twNlsc;
+  const map = L.map('map', {
+    center: [24.9985, 121.2925],
+    zoom: 14,
+    layers: [currentBaseLayer]
+  });
+
+  currentBaseLayer.on('tileerror', function() {
+    if (currentBaseLayer !== tileLayers.esriStreet) {
+      map.removeLayer(currentBaseLayer);
+      currentBaseLayer = tileLayers.esriStreet;
+      currentBaseLayer.addTo(map);
+      document.getElementById('basemapSelect').value = 'esriStreet';
+    }
+  });
+
+  document.getElementById('basemapSelect').addEventListener('change', function(e) {
+    const selected = e.target.value;
+    if (tileLayers[selected]) {
+      map.removeLayer(currentBaseLayer);
+      currentBaseLayer = tileLayers[selected];
+      currentBaseLayer.addTo(map);
+    }
+  });
+
+  // 狀態變數
+  let odorPoints = [];
+  let analysisLayerGroup = L.layerGroup().addTo(map);
+  let windArrowLayerGroup = L.layerGroup().addTo(map);
+  let stationLayerGroup = L.layerGroup().addTo(map);
+  let maskOpacity = 0.30;
+  let baseBufferMeters = 250;
+  let windDirection = 67.5;
+  let windSpeed = 4.0;
+  let showWindArrows = true;
+  let showStations = true;
+  let pointCounter = 0;
+
+  let autoSyncEnabled = true;
+  let secondsRemaining = 10;
+  let lastEstimatedSource = null;
+
+  const odorIcon = L.divIcon({
+    className: 'custom-odor-marker',
+    html: `<div style="width: 16px; height: 16px; background: #dc2626; border: 2.5px solid #fff; border-radius: 50%; box-shadow: 0 0 6px rgba(220,38,38,0.85);"></div>`,
+    iconSize: [16, 16],
+    iconAnchor: [8, 8]
+  });
+
+  const sourceIcon = L.divIcon({
+    className: 'custom-source-marker',
+    html: `<div class="source-target-marker" title="推估可能汙染來源點">⊕</div>`,
+    iconSize: [28, 28],
+    iconAnchor: [14, 14]
+  });
+
+  function appendCalcLog(msg) {
+    const box = document.getElementById('calcLogBox');
+    const now = new Date().toLocaleTimeString('zh-TW', { hour12: false });
+    const line = document.createElement('div');
+    line.innerHTML = `<span style="color:#38bdf8;">[${now}]</span> ${msg}`;
+    box.prepend(line);
+    while (box.children.length > 35) {
+      box.removeChild(box.lastChild);
+    }
+  }
+
+  // 解析單一 CWA 資料集的測站陣列，篩選 WGS84 與有效風場
+  function parseCwaStations(json, sourceTag) {
+    const list = json?.records?.Station || [];
+    const parsed = [];
+    list.forEach(st => {
+      const coord = st.GeoInfo?.Coordinates?.find(c => c.CoordinateName === 'WGS84') || st.GeoInfo?.Coordinates?.[0];
+      const wDir = parseFloat(st.WeatherElement?.WindDirection);
+      const wSpd = parseFloat(st.WeatherElement?.WindSpeed);
+      // 過濾 -99 異常值與無效風向
+      if (coord && !isNaN(wDir) && wDir >= 0 && wDir <= 360 && !isNaN(wSpd) && wSpd >= 0) {
+        parsed.push({
+          id: st.StationId,
+          name: st.StationName,
+          source: sourceTag, // '自動站' 或 '局屬站'
+          lat: parseFloat(coord.StationLatitude),
+          lng: parseFloat(coord.StationLongitude),
+          dir: wDir,
+          spd: wSpd,
+          obsTime: st.ObsTime?.DateTime || ''
+        });
+      }
+    });
+    return parsed;
+  }
+
+  // 2. 並行抓取 CWA O-A0001-001 (自動站) + O-A0003-001 (局屬站)，進行反距離加權向量融合
+  async function syncDualCwaWeather(refLat, refLng, silent = false) {
+    const apiKey = document.getElementById('cwaApiKeyInput').value.trim();
+    const statusEl = document.getElementById('windStatusText');
+    const badgeEl = document.getElementById('liveBadge');
+
+    if (!apiKey) {
+      statusEl.innerHTML = `<span class="text-danger fw-semibold">請輸入 CWA 授權碼</span>`;
+      return;
+    }
+
+    if (!silent) {
+      statusEl.textContent = '正在並行讀取 O-A0001-001 與 O-A0003-001 實體測站...';
+    }
+
+    const urlAuto = `https://opendata.cwa.gov.tw/api/v1/rest/datastore/O-A0001-001?Authorization=${encodeURIComponent(apiKey)}&format=JSON`;
+    const urlManned = `https://opendata.cwa.gov.tw/api/v1/rest/datastore/O-A0003-001?Authorization=${encodeURIComponent(apiKey)}&format=JSON`;
+
+    try {
+      const [resAuto, resManned] = await Promise.allSettled([
+        fetch(urlAuto).then(r => r.json()),
+        fetch(urlManned).then(r => r.json())
+      ]);
+
+      let allStations = [];
+      let autoCount = 0;
+      let mannedCount = 0;
+
+      if (resAuto.status === 'fulfilled' && resAuto.value?.success === 'true') {
+        const autoStations = parseCwaStations(resAuto.value, '自動站 O-A0001');
+        autoCount = autoStations.length;
+        allStations = allStations.concat(autoStations);
+      }
+
+      if (resManned.status === 'fulfilled' && resManned.value?.success === 'true') {
+        const mannedStations = parseCwaStations(resManned.value, '局屬站 O-A0003');
+        mannedCount = mannedStations.length;
+        allStations = allStations.concat(mannedStations);
+      }
+
+      if (allStations.length === 0) {
+        badgeEl.textContent = 'CWA 連線異常';
+        badgeEl.className = 'badge bg-danger';
+        statusEl.innerHTML = `<span class="text-danger">無法取得有效測站資料（請確認授權碼或網路狀態）</span>`;
+        return;
+      }
+
+      // 依測站代碼去重，並計算與目前通報重心的距離
+      const uniqueMap = new Map();
+      const targetPt = turf.point([refLng, refLat]);
+
+      allStations.forEach(st => {
+        const distKm = turf.distance(targetPt, turf.point([st.lng, st.lat]), { units: 'kilometers' });
+        st.distKm = distKm;
+        // 若同時存在，優先保留局屬站 (O-A0003 更新頻率 10 分鐘較高)
+        if (!uniqueMap.has(st.id) || st.source.includes('O-A0003')) {
+          uniqueMap.set(st.id, st);
+        }
+      });
+
+      const sortedStations = Array.from(uniqueMap.values()).sort((a, b) => a.distKm - b.distKm);
+
+      // 取距離最近的 Top 3 測站進行空間反距離加權 (IDW) 向量融合
+      const topStations = sortedStations.slice(0, 3);
+
+      let sumWeight = 0;
+      let sumU = 0; // 東西向風場分量
+      let sumV = 0; // 南北向風場分量
+      let sumSpeed = 0;
+
+      topStations.forEach(st => {
+        // 距離權重 w = 1 / (d^2 + 0.25)，局屬站額外給予 1.25 倍時效加權
+        const sourceBoost = st.source.includes('O-A0003') ? 1.25 : 1.0;
+        const w = sourceBoost / (Math.pow(st.distKm, 2) + 0.25);
+        st.weight = w;
+
+        const rad = (st.dir * Math.PI) / 180;
+        // 氣象風向向量分解
+        sumU += w * st.spd * Math.sin(rad);
+        sumV += w * st.spd * Math.cos(rad);
+        sumSpeed += w * st.spd;
+        sumWeight += w;
+      });
+
+      // 還原融合後的平均風向與風速
+      let mergedDeg = (Math.atan2(sumU, sumV) * 180) / Math.PI;
+      if (mergedDeg < 0) mergedDeg += 360;
+      const mergedSpeed = sumSpeed / sumWeight;
+
+      windDirection = parseFloat(mergedDeg.toFixed(1));
+      windSpeed = Math.max(0.5, parseFloat(mergedSpeed.toFixed(1)));
+
+      document.getElementById('windDirRange').value = windDirection;
+      document.getElementById('windSpeedRange').value = Math.min(18, windSpeed);
+      updateWindUI();
+
+      badgeEl.textContent = 'CWA 雙測站即時連線';
+      badgeEl.className = 'badge bg-success';
+      const syncTime = new Date().toLocaleTimeString('zh-TW', { hour12: false });
+      statusEl.innerHTML = `<span class="text-success fw-semibold">已融合 ${topStations.length} 座鄰近測站</span>（自動站 ${autoCount} + 局屬站 ${mannedCount} · ${syncTime}）`;
+
+      // 更新參考測站明細列表
+      const totalW = topStations.reduce((acc, s) => acc + s.weight, 0);
+      document.getElementById('mergedStationsBox').innerHTML = topStations.map(st => {
+        const pct = Math.round((st.weight / totalW) * 100);
+        const obsShort = st.obsTime ? st.obsTime.substring(11, 16) : '--:--';
+        return `
+          <div class="d-flex justify-content-between align-items-center border-bottom py-1">
+            <div>
+              <strong>${st.name}</strong> <span class="badge bg-secondary" style="font-size:0.65rem;">${st.source}</span>
+              <div class="text-muted" style="font-size:0.69rem;">距離 ${st.distKm.toFixed(1)}km · 觀測 ${obsShort}</div>
+            </div>
+            <div class="text-end">
+              <span class="fw-bold text-primary">${getWindDirectionName16(st.dir)} (${st.dir}°)</span><br>
+              <span class="text-dark">${st.spd} m/s · 權重 ${pct}%</span>
+            </div>
+          </div>
+        `;
+      }).join('');
+
+      // 在地圖上繪製周邊氣象站位置
+      renderNearbyStationsOnMap(sortedStations.slice(0, 8));
+
+    } catch (err) {
+      badgeEl.textContent = 'CWA 連線異常';
+      badgeEl.className = 'badge bg-danger';
+      statusEl.innerHTML = `<span class="text-danger">API 請求發生錯誤：${err.message}</span>`;
+    }
+  }
+
+  // 在地圖上顯示周邊 CWA 測站與實測風箭頭
+  function renderNearbyStationsOnMap(stations) {
+    stationLayerGroup.clearLayers();
+    if (!showStations) return;
+
+    stations.forEach(st => {
+      const blowToDeg = (st.dir + 180) % 360;
+      const stIcon = L.divIcon({
+        className: 'cwa-station-marker',
+        html: `<div style="
+          width: 24px; height: 24px;
+          background: #0284c7;
+          border: 2px solid #ffffff;
+          border-radius: 50%;
+          color: #fff;
+          font-size: 12px;
+          display: flex; align-items: center; justify-content: center;
+          box-shadow: 0 2px 5px rgba(0,0,0,0.3);
+          transform: rotate(${blowToDeg}deg);
+        ">↑</div>`,
+        iconSize: [24, 24],
+        iconAnchor: [12, 12]
+      });
+
+      const marker = L.marker([st.lat, st.lng], { icon: stIcon }).addTo(stationLayerGroup);
+      marker.bindTooltip(
+        `${st.name}站：${getWindDirectionName16(st.dir)} ${st.spd}m/s`,
+        { permanent: true, direction: 'bottom', offset: [0, 6], className: 'station-tooltip' }
+      );
+    });
+  }
+
+  function getWindDirectionName16(deg) {
+    const dirs16 = [
+      '北風', '北北東風', '東北風', '東北東風',
+      '東風', '東南東風', '東南風', '南南東風',
+      '南風', '南南西風', '西南風', '西南西風',
+      '西風', '西北西風', '西北風', '北北西風'
+    ];
+    return dirs16[Math.round(deg / 22.5) % 16];
+  }
+
+  function getBeaufortScale(ms) {
+    if (ms < 0.3) return '0級 無風';
+    if (ms < 1.6) return '1級 軟風';
+    if (ms < 3.4) return '2級 輕風';
+    if (ms < 5.5) return '3級 微風';
+    if (ms < 8.0) return '4級 和風';
+    if (ms < 10.8) return '5級 清風';
+    if (ms < 13.9) return '6級 強風';
+    return '7級以上 疾風';
+  }
+
+  function updateWindUI() {
+    document.getElementById('windDirLabel').textContent = `${windDirection}° (${getWindDirectionName16(windDirection)})`;
+    document.getElementById('windSpeedLabel').textContent = `${windSpeed.toFixed(1)} m/s (${getBeaufortScale(windSpeed)})`;
+    const blowToDeg = (windDirection + 180) % 360;
+    document.getElementById('windArrow').style.transform = `rotate(${blowToDeg}deg)`;
+  }
+
+  // 3. 地圖點擊新增異味點位
+  map.on('click', async function(e) {
+    const isFirstPoint = odorPoints.length === 0;
+    addOdorPoint(e.latlng.lat, e.latlng.lng);
+    if (isFirstPoint) {
+      await syncDualCwaWeather(e.latlng.lat, e.latlng.lng);
+      recalculateDispersionAndSource('初始點位與 CWA 風場對齊');
+    }
+  });
+
+  function addOdorPoint(lat, lng) {
+    pointCounter++;
+    const id = pointCounter;
+    const now = Date.now();
+    const timeStr = new Date(now).toLocaleTimeString('zh-TW', { hour12: false });
+
+    const marker = L.marker([lat, lng], {
+      icon: odorIcon,
+      draggable: true
+    }).addTo(map);
+
+    marker.bindTooltip(`異味通報點 #${id}`, { direction: 'top' });
+
+    marker.on('dragend', function(event) {
+      const pos = event.target.getLatLng();
+      const target = odorPoints.find(p => p.id === id);
+      if (target) {
+        target.lat = pos.lat;
+        target.lng = pos.lng;
+        target.timestamp = Date.now();
+        updatePointListUI();
+        recalculateDispersionAndSource('手動微調點位');
+      }
+    });
+
+    odorPoints.push({ id, lat, lng, marker, time: timeStr, timestamp: now });
+    updatePointListUI();
+    recalculateDispersionAndSource('新增通報點位');
+  }
+
+  function removePoint(id) {
+    const idx = odorPoints.findIndex(p => p.id === id);
+    if (idx !== -1) {
+      map.removeLayer(odorPoints[idx].marker);
+      odorPoints.splice(idx, 1);
+      updatePointListUI();
+      recalculateDispersionAndSource('移除通報點位');
+    }
+  }
+
+  // 4. 在整個汙染影響區域佈滿動態風向箭頭
+  function renderWindFieldArrows(combinedZoneGeoJson, upwindSectors, coreZone, midPlume) {
+    windArrowLayerGroup.clearLayers();
+    if (!showWindArrows || !combinedZoneGeoJson) return;
+
+    const bbox = turf.bbox(combinedZoneGeoJson);
+    const widthKm = turf.distance([bbox[0], bbox[1]], [bbox[2], bbox[1]], { units: 'kilometers' });
+    const heightKm = turf.distance([bbox[0], bbox[1]], [bbox[0], bbox[3]], { units: 'kilometers' });
+
+    const maxSpan = Math.max(widthKm, heightKm, 0.3);
+    const cellSideKm = Math.max(0.08, maxSpan / 9.5);
+    const grid = turf.pointGrid(bbox, cellSideKm, { units: 'kilometers' });
+
+    const blowToClockwiseDeg = (windDirection + 180) % 360;
+    const cssRotateDeg = blowToClockwiseDeg - 90;
+    const flowDuration = Math.max(0.55, 2.2 - windSpeed * 0.1).toFixed(2);
+    const arrowScale = Math.min(1.35, 0.85 + windSpeed * 0.035).toFixed(2);
+
+    grid.features.forEach((pt, idx) => {
+      if (!turf.booleanPointInPolygon(pt, combinedZoneGeoJson)) return;
+      const [lng, lat] = pt.geometry.coordinates;
+
+      let arrowColor = '#0284c7';
+      if (coreZone && turf.booleanPointInPolygon(pt, coreZone)) {
+        arrowColor = '#991b1b';
+      } else if (midPlume && turf.booleanPointInPolygon(pt, midPlume)) {
+        arrowColor = '#c2410c';
+      } else if (upwindSectors.some(sec => turf.booleanPointInPolygon(pt, sec))) {
+        arrowColor = '#6b21a8';
+      }
+
+      const delay = ((idx % 5) * 0.18).toFixed(2);
+      const arrowIcon = L.divIcon({
+        className: 'wind-vector-icon',
+        html: `
+          <div style="transform: rotate(${cssRotateDeg}deg) scale(${arrowScale}); width: 24px; height: 24px; display: flex; align-items: center; justify-content: center;">
+            <svg class="wind-arrow-glyph" style="--flow-duration: ${flowDuration}s; animation-delay: ${delay}s;" width="22" height="22" viewBox="0 0 24 24" fill="none">
+              <path d="M3 12H19M19 12L13 6M19 12L13 18" stroke="${arrowColor}" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+            </svg>
+          </div>
+        `,
+        iconSize: [24, 24],
+        iconAnchor: [12, 12]
+      });
+
+      windArrowLayerGroup.addLayer(L.marker([lat, lng], { icon: arrowIcon, interactive: false }));
+    });
+  }
+
+  // 5. 核心推算引擎
+  function recalculateDispersionAndSource(triggerReason = '週期自動更新') {
+    analysisLayerGroup.clearLayers();
+    windArrowLayerGroup.clearLayers();
+
+    const nowTimeStr = new Date().toLocaleTimeString('zh-TW', { hour12: false });
+    document.getElementById('lastCalcTime').textContent = `上次更新：${nowTimeStr}`;
+
+    if (odorPoints.length === 0) {
+      document.getElementById('areaSize').textContent = '0';
+      document.getElementById('sourceCoordText').textContent = '尚未推算';
+      document.getElementById('sourceShiftText').textContent = '--';
+      document.getElementById('confidenceBadge').textContent = '信心度：--';
+      document.getElementById('confidenceBadge').className = 'badge bg-secondary';
+      lastEstimatedSource = null;
+      return;
+    }
+
+    const toTurfBearing = (deg) => ((deg + 180) % 360) - 180;
+    const upwindBearing = toTurfBearing(windDirection);
+    const downwindBearing = toTurfBearing((windDirection + 180) % 360);
+
+    const nowMs = Date.now();
+    let totalWeight = 0;
+    let weightedLat = 0;
+    let weightedLng = 0;
+
+    odorPoints.forEach(p => {
+      const ageMinutes = Math.max(0, (nowMs - p.timestamp) / 60000);
+      const weight = Math.max(0.35, Math.exp(-0.046 * ageMinutes));
+      totalWeight += weight;
+      weightedLat += p.lat * weight;
+      weightedLng += p.lng * weight;
+    });
+
+    const centroid = turf.point([weightedLng / totalWeight, weightedLat / totalWeight]);
+    const ptsCollection = turf.featureCollection(odorPoints.map(p => turf.point([p.lng, p.lat])));
+
+    let maxSpreadKm = 0;
+    odorPoints.forEach(p1 => {
+      odorPoints.forEach(p2 => {
+        const d = turf.distance(turf.point([p1.lng, p1.lat]), turf.point([p2.lng, p2.lat]), { units: 'kilometers' });
+        if (d > maxSpreadKm) maxSpreadKm = d;
+      });
+    });
+
+    const upwindDistKm = Math.min(3.5, Math.max(0.35, (windSpeed * 0.16) + (maxSpreadKm * 0.45) + 0.25));
+    const spreadHalfAngle = Math.max(15, 28 - windSpeed * 0.8);
+
+    const upwindSectors = [];
+    odorPoints.forEach(p => {
+      const origin = turf.point([p.lng, p.lat]);
+      const sector = turf.sector(origin, upwindDistKm * 1.25, upwindBearing - spreadHalfAngle, upwindBearing + spreadHalfAngle, { units: 'kilometers' });
+      upwindSectors.push(sector);
+
+      L.geoJSON(sector, {
+        style: {
+          color: '#7e22ce',
+          weight: 1.5,
+          dashArray: '5, 4',
+          fillColor: '#a855f7',
+          fillOpacity: Math.min(0.28, maskOpacity * 0.55)
+        }
+      }).addTo(analysisLayerGroup);
+    });
+
+    const estimatedSourcePt = turf.destination(centroid, upwindDistKm, upwindBearing, { units: 'kilometers' });
+    const srcLng = estimatedSourcePt.geometry.coordinates[0];
+    const srcLat = estimatedSourcePt.geometry.coordinates[1];
+
+    let shiftMetersText = '首次定位';
+    if (lastEstimatedSource) {
+      const shiftKm = turf.distance(
+        turf.point([lastEstimatedSource.lng, lastEstimatedSource.lat]),
+        turf.point([srcLng, srcLat]),
+        { units: 'kilometers' }
+      );
+      const shiftM = Math.round(shiftKm * 1000);
+      shiftMetersText = shiftM === 0 ? '0 公尺（位置穩定）' : `${shiftM} 公尺`;
+    }
+    lastEstimatedSource = { lat: srcLat, lng: srcLng };
+
+    const confidencePct = Math.min(96, Math.round(45 + odorPoints.length * 11 + Math.min(15, windSpeed * 2)));
+    const confBadge = document.getElementById('confidenceBadge');
+    confBadge.textContent = `定位信心度：${confidencePct}%`;
+    confBadge.className = confidencePct >= 75 ? 'badge bg-success' : (confidencePct >= 55 ? 'badge bg-warning text-dark' : 'badge bg-secondary');
+
+    document.getElementById('sourceCoordText').textContent = `${srcLat.toFixed(5)}, ${srcLng.toFixed(5)}`;
+    document.getElementById('sourceShiftText').textContent = shiftMetersText;
+
+    const sourceZone = turf.buffer(estimatedSourcePt, Math.max(0.14, baseBufferMeters / 1400), { units: 'kilometers' });
+    L.geoJSON(sourceZone, {
+      style: {
+        color: '#6b21a8',
+        weight: 2.5,
+        dashArray: '4, 3',
+        fillColor: '#9333ea',
+        fillOpacity: Math.min(0.5, maskOpacity * 1.25)
+      }
+    }).addTo(analysisLayerGroup);
+
+    const sourceMarker = L.marker([srcLat, srcLng], { icon: sourceIcon, zIndexOffset: 800 }).addTo(analysisLayerGroup);
+    sourceMarker.bindTooltip(
+      `推估汙染來源（信心 ${confidencePct}% · 上風 ${(upwindDistKm * 1000).toFixed(0)}m）`,
+      { permanent: true, direction: 'top', offset: [0, -14], className: 'source-label-tooltip' }
+    );
+
+    const windPathLine = turf.lineString([
+      [srcLng, srcLat],
+      centroid.geometry.coordinates
+    ]);
+    const pathLayer = L.geoJSON(windPathLine, {
+      style: { color: '#6b21a8', weight: 3, dashArray: '8, 6', opacity: 0.85 }
+    }).addTo(analysisLayerGroup);
+
+    pathLayer.bindTooltip(
+      `CWA融合氣流：${getWindDirectionName16(windDirection)} (${windDirection}°) · ${windSpeed.toFixed(1)} m/s`,
+      { permanent: true, direction: 'center', className: 'wind-path-tooltip' }
+    );
+
+    const bufferKm = baseBufferMeters / 1000;
+    let coreZone;
+    if (odorPoints.length === 1) {
+      coreZone = turf.buffer(turf.point([odorPoints[0].lng, odorPoints[0].lat]), bufferKm, { units: 'kilometers' });
+    } else if (odorPoints.length === 2) {
+      coreZone = turf.buffer(turf.lineString([[odorPoints[0].lng, odorPoints[0].lat], [odorPoints[1].lng, odorPoints[1].lat]]), bufferKm, { units: 'kilometers' });
+    } else {
+      const hull = turf.convex(ptsCollection);
+      coreZone = hull
+        ? turf.buffer(hull, bufferKm, { units: 'kilometers' })
+        : turf.buffer(turf.multiPoint(odorPoints.map(p => [p.lng, p.lat])), bufferKm, { units: 'kilometers' });
+    }
+
+    const plumeLengthKm = Math.max(0.45, windSpeed * 0.28);
+    const midPlumePt = turf.destination(centroid, plumeLengthKm * 0.65, downwindBearing, { units: 'kilometers' });
+    const farPlumePt = turf.destination(centroid, plumeLengthKm * 1.25, downwindBearing, { units: 'kilometers' });
+
+    const farHull = turf.convex(turf.featureCollection([
+      ...odorPoints.map(p => turf.point([p.lng, p.lat])),
+      farPlumePt
+    ])) || turf.lineString([centroid.geometry.coordinates, farPlumePt.geometry.coordinates]);
+    const outerPlume = turf.buffer(farHull, bufferKm * 1.65, { units: 'kilometers' });
+
+    const midHull = turf.convex(turf.featureCollection([
+      ...odorPoints.map(p => turf.point([p.lng, p.lat])),
+      midPlumePt
+    ])) || turf.lineString([centroid.geometry.coordinates, midPlumePt.geometry.coordinates]);
+    const midPlume = turf.buffer(midHull, bufferKm * 1.25, { units: 'kilometers' });
+
+    document.getElementById('areaSize').textContent = (turf.area(outerPlume) / 10000).toFixed(2);
+
+    L.geoJSON(outerPlume, {
+      style: { color: '#eab308', weight: 1.5, dashArray: '4, 4', fillColor: '#facc15', fillOpacity: maskOpacity * 0.55 }
+    }).addTo(analysisLayerGroup);
+
+    L.geoJSON(midPlume, {
+      style: { color: '#f97316', weight: 1.5, dashArray: '5, 3', fillColor: '#fb923c', fillOpacity: maskOpacity * 0.85 }
+    }).addTo(analysisLayerGroup);
+
+    L.geoJSON(coreZone, {
+      style: { color: '#dc2626', weight: 2, fillColor: '#ef4444', fillOpacity: Math.min(0.85, maskOpacity * 1.35) }
+    }).addTo(analysisLayerGroup);
+
+    let fullAffectedPoly = outerPlume;
+    try {
+      fullAffectedPoly = turf.union(fullAffectedPoly, sourceZone);
+      upwindSectors.forEach(sec => {
+        fullAffectedPoly = turf.union(fullAffectedPoly, sec);
+      });
+    } catch (e) {}
+
+    renderWindFieldArrows(fullAffectedPoly, upwindSectors, coreZone, midPlume);
+    odorPoints.forEach(p => p.marker.setZIndexOffset(700));
+
+    appendCalcLog(`${triggerReason}：${odorPoints.length}點位｜來源(${srcLat.toFixed(4)}, ${srcLng.toFixed(4)})｜風向 ${windDirection}°`);
+  }
+
+  // 6. 每 10 秒自動更新計時器
+  setInterval(async () => {
+    if (!autoSyncEnabled) return;
+
+    secondsRemaining--;
+    if (secondsRemaining <= 0) {
+      secondsRemaining = 10;
+      const refCoord = odorPoints.length > 0
+        ? { lat: odorPoints[odorPoints.length - 1].lat, lng: odorPoints[odorPoints.length - 1].lng }
+        : map.getCenter();
+
+      await syncDualCwaWeather(refCoord.lat, refCoord.lng, true);
+      if (odorPoints.length > 0) {
+        recalculateDispersionAndSource('10秒週期 CWA 雙測站自動重算');
+      }
+    }
+
+    document.getElementById('countdownBar').style.width = `${(secondsRemaining / 10) * 100}%`;
+    document.getElementById('countdownText').textContent = `距離下次自動更新：${secondsRemaining} 秒`;
+  }, 1000);
+
+  // 7. 更新點位清單 UI
+  function updatePointListUI() {
+    const listEl = document.getElementById('pointList');
+    document.getElementById('pointCount').textContent = odorPoints.length;
+    document.getElementById('btnUndo').disabled = odorPoints.length === 0;
+    document.getElementById('btnClear').disabled = odorPoints.length === 0;
+
+    if (odorPoints.length === 0) {
+      listEl.innerHTML = '<div class="text-center text-muted small my-4">尚未標訂任何點位，請直接點擊左側地圖</div>';
+      return;
+    }
+
+    const reversed = [...odorPoints].reverse();
+    listEl.innerHTML = reversed.map(p => `
+      <div class="point-item d-flex justify-content-between align-items-center p-2 border-bottom">
+        <div>
+          <span class="badge bg-danger me-1">#${p.id}</span>
+          <span class="fw-semibold">${p.lat.toFixed(5)}, ${p.lng.toFixed(5)}</span>
+          <div class="text-muted" style="font-size: 0.74rem;">回報時間：${p.time}</div>
+        </div>
+        <div>
+          <button class="btn btn-sm btn-link text-primary p-0 me-2" onclick="focusPoint(${p.lat}, ${p.lng})">定位</button>
+          <button class="btn btn-sm btn-link text-danger p-0" onclick="removePoint(${p.id})">刪除</button>
+        </div>
+      </div>
+    `).join('');
+  }
+
+  window.focusPoint = function(lat, lng) { map.panTo([lat, lng]); };
+  window.removePoint = removePoint;
+
+  // 8. 綁定事件
+  document.getElementById('autoSyncSwitch').addEventListener('change', function(e) {
+    autoSyncEnabled = e.target.checked;
+    const badge = document.getElementById('liveBadge');
+    if (autoSyncEnabled) {
+      secondsRemaining = 10;
+      badge.textContent = 'CWA 雙測站即時連線';
+      badge.className = 'badge bg-success';
+    } else {
+      badge.textContent = '已暫停自動更新';
+      badge.className = 'badge bg-secondary';
+      document.getElementById('countdownText').textContent = '自動更新已暫停';
+    }
+  });
+
+  document.getElementById('btnForceRecalc').addEventListener('click', async function() {
+    secondsRemaining = 10;
+    const refCoord = odorPoints.length > 0 ? odorPoints[0] : map.getCenter();
+    await syncDualCwaWeather(refCoord.lat, refCoord.lng);
+    recalculateDispersionAndSource('手動觸發 CWA 雙測站重算');
+  });
+
+  document.getElementById('windDirRange').addEventListener('input', function(e) {
+    windDirection = parseFloat(e.target.value);
+    updateWindUI();
+    recalculateDispersionAndSource('手動微調風向');
+  });
+
+  document.getElementById('windSpeedRange').addEventListener('input', function(e) {
+    windSpeed = parseFloat(e.target.value);
+    updateWindUI();
+    recalculateDispersionAndSource('手動微調風速');
+  });
+
+  document.getElementById('opacityRange').addEventListener('input', function(e) {
+    const val = parseInt(e.target.value, 10);
+    maskOpacity = val / 100;
+    document.getElementById('opacityValue').textContent = `${val}%`;
+    recalculateDispersionAndSource('調整遮罩透明度');
+  });
+
+  document.getElementById('bufferRange').addEventListener('input', function(e) {
+    baseBufferMeters = parseInt(e.target.value, 10);
+    document.getElementById('bufferValue').textContent = `${baseBufferMeters}m`;
+    recalculateDispersionAndSource('調整基礎半徑');
+  });
+
+  document.getElementById('toggleWindArrows').addEventListener('change', function(e) {
+    showWindArrows = e.target.checked;
+    recalculateDispersionAndSource('切換風箭頭顯示');
+  });
+
+  document.getElementById('toggleStations').addEventListener('change', function(e) {
+    showStations = e.target.checked;
+    if (!showStations) {
+      stationLayerGroup.clearLayers();
+    } else {
+      const refCoord = odorPoints.length > 0 ? odorPoints[0] : map.getCenter();
+      syncDualCwaWeather(refCoord.lat, refCoord.lng, true);
+    }
+  });
+
+  document.getElementById('btnUndo').addEventListener('click', function() {
+    if (odorPoints.length > 0) {
+      const last = odorPoints.pop();
+      map.removeLayer(last.marker);
+      updatePointListUI();
+      recalculateDispersionAndSource('復原上一點');
+    }
+  });
+
+  document.getElementById('btnClear').addEventListener('click', function() {
+    odorPoints.forEach(p => map.removeLayer(p.marker));
+    odorPoints = [];
+    updatePointListUI();
+    recalculateDispersionAndSource('清除全部點位');
+  });
+
+  // 頁面載入立即執行一次 CWA 雙測站資料抓取
+  updateWindUI();
+  syncDualCwaWeather(24.9985, 121.2925);
+</script>
+</body>
+</html>
